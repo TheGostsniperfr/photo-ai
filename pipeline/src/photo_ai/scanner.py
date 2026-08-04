@@ -255,9 +255,10 @@ class FastScanner:
             except OSError as e:
                 console.print(f"[yellow]Skip inaccessible: {path.name}: {e}[/yellow]")
                 continue
+            if await self._db.is_processed_fast(str(path), stat.st_mtime):
+                continue
             sha256 = await asyncio.to_thread(_sha256, path)
-            if not await self._db.is_processed(str(path), stat.st_mtime, sha256):
-                pending.append((path, stat.st_mtime, sha256))
+            pending.append((path, stat.st_mtime, sha256))
 
         if not pending:
             return 0, 0

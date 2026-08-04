@@ -29,14 +29,15 @@ CREATE TABLE IF NOT EXISTS faces (
     bbox        JSONB NOT NULL
 );
 
+-- Migrations must run before indexes that reference the new columns
+ALTER TABLE photos ADD COLUMN IF NOT EXISTS taken_at        TIMESTAMPTZ;
+ALTER TABLE photos ADD COLUMN IF NOT EXISTS immich_asset_id TEXT;
+ALTER TABLE photos ADD COLUMN IF NOT EXISTS ollama_done     BOOLEAN NOT NULL DEFAULT FALSE;
+
 CREATE INDEX IF NOT EXISTS idx_photos_mtime    ON photos(mtime);
 CREATE INDEX IF NOT EXISTS idx_photos_taken_at ON photos(taken_at);
 CREATE INDEX IF NOT EXISTS idx_faces_cluster   ON faces(cluster_id);
 CREATE INDEX IF NOT EXISTS idx_faces_name      ON faces(name);
-
--- Migrate existing tables
-ALTER TABLE photos ADD COLUMN IF NOT EXISTS taken_at        TIMESTAMPTZ;
-ALTER TABLE photos ADD COLUMN IF NOT EXISTS immich_asset_id TEXT;
 """
 
 
@@ -46,7 +47,7 @@ class Database:
         self._pool: asyncpg.Pool | None = None
 
     async def init(self) -> None:
-        self._pool = await asyncpg.create_pool(self._url, min_size=2, max_size=10)
+        self._pool = await asyncpg.create_pool(self._url, min_size=2, max_size=10, statement_cache_size=0)
         async with self._pool.acquire() as conn:
             await conn.execute(CREATE_TABLES)
 
@@ -95,6 +96,15 @@ class Database:
             )
             return row is not None
 
+    async def is_processed_fast(self, path: str, mtime: float) -> bool:
+        """Check by path only — mtime is unreliable on NFS mounts."""
+        async with self._pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "SELECT 1 FROM photos WHERE path = $1",
+                path,
+            )
+            return row is not None
+
     async def get_stats(self) -> dict:
         async with self._pool.acquire() as conn:
             photos = await conn.fetchval("SELECT COUNT(*) FROM photos")
@@ -112,7 +122,7 @@ class Database:
         async with self._pool.acquire() as conn:
             rows = await conn.fetch(
                 """
-                SELECT path, caption, tags, taken_at, immich_asset_id
+                SELECT path, caption, tags, ocr_text, taken_at, immich_asset_id
                 FROM photos
                 WHERE caption IS NOT NULL
                 ORDER BY taken_at NULLS LAST
@@ -125,6 +135,20 @@ class Database:
             await conn.execute(
                 "UPDATE photos SET immich_asset_id = $1 WHERE path = $2",
                 asset_id, path,
+            )
+
+    async def list_pending_ollama(self) -> list[str]:
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch(
+                "SELECT path FROM photos WHERE ollama_done = FALSE ORDER BY taken_at NULLS LAST, path"
+            )
+            return [r["path"] for r in rows]
+
+    async def update_ollama_caption(self, path: str, caption: str) -> None:
+        async with self._pool.acquire() as conn:
+            await conn.execute(
+                "UPDATE photos SET caption = $1, ollama_done = TRUE WHERE path = $2",
+                caption, path,
             )
 
     async def list_face_clusters(self) -> list[dict]:

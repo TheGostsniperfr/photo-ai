@@ -17,7 +17,7 @@ VECTOR_SIZE = 768  # CLIP ViT-L/14
 
 class VectorStore:
     def __init__(self, url: str, collection: str):
-        self._client = AsyncQdrantClient(url=url)
+        self._client = AsyncQdrantClient(url=url, timeout=60)
         self._collection = collection
 
     async def init(self) -> None:

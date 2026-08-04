@@ -49,9 +49,9 @@ async def on_ready():
     print(f"Logged in as {client.user}")
 
 
-@tree.command(name="photos-scan-new", description="Process only new/modified photos", guild=GUILD)
+@tree.command(name="photos-scan-new", description="Process new photos (Pass 1 GPU + Pass 2 Ollama)", guild=GUILD)
 async def scan_new(interaction: discord.Interaction):
-    await _trigger(interaction, "scan-new")
+    await _trigger(interaction, "scan")
 
 
 @tree.command(name="photos-scan-all", description="Full rescan of all photos (slow)", guild=GUILD)
@@ -93,12 +93,18 @@ async def _trigger(interaction: discord.Interaction, mode: str):
 
         if status["status"] == "done":
             r = status.get("result", {})
-            await msg.edit(embed=_embed(
-                "Done",
-                f"Processed **{r.get('processed', '?')}** photos out of **{r.get('total', '?')}**\n"
-                f"Errors: {r.get('errors', 0)}",
-                discord.Color.green(),
-            ))
+            if "pass1" in r:
+                p1, p2 = r["pass1"], r.get("pass2", {})
+                desc = (
+                    f"**Pass 1 (GPU):** {p1.get('processed', 0)} new / {p1.get('total', '?')} total — {p1.get('errors', 0)} errors\n"
+                    f"**Pass 2 (Ollama):** {p2.get('captioned', 0)} captioned — {p2.get('errors', 0)} errors"
+                )
+            else:
+                desc = (
+                    f"Processed **{r.get('processed', '?')}** photos out of **{r.get('total', '?')}**\n"
+                    f"Errors: {r.get('errors', 0)}"
+                )
+            await msg.edit(embed=_embed("Done", desc, discord.Color.green()))
             return
 
         if status["status"] == "error":
@@ -128,9 +134,27 @@ async def stats(interaction: discord.Interaction):
 @tree.command(name="photos-search", description="Semantic search across your photos", guild=GUILD)
 @app_commands.describe(query="Natural language query, e.g. 'friends at a party'")
 async def search(interaction: discord.Interaction, query: str):
-    await interaction.response.send_message(
-        embed=_embed("Search", f"Semantic search for: `{query}`\n*(not yet implemented — add Qdrant HTTP endpoint)*", discord.Color.yellow())
-    )
+    await interaction.response.defer()
+    try:
+        resp = await _http.get("/api/search", params={"q": query, "limit": 5})
+        resp.raise_for_status()
+        results = resp.json()
+    except Exception as e:
+        await interaction.followup.send(embed=_embed("Search Error", str(e), discord.Color.red()))
+        return
+
+    if not results:
+        await interaction.followup.send(embed=_embed("No results", f"Nothing found for `{query}`", discord.Color.orange()))
+        return
+
+    embed = discord.Embed(title=f"Search: {query}", color=discord.Color.blurple())
+    embed.timestamp = datetime.utcnow()
+    for i, r in enumerate(results, 1):
+        name = r["path"].split("/")[-1]
+        caption = (r.get("caption") or "—")[:120]
+        score = r.get("score", 0)
+        embed.add_field(name=f"{i}. {name} ({score:.2f})", value=caption, inline=False)
+    await interaction.followup.send(embed=embed)
 
 
 def _embed(title: str, description: str, color: discord.Color) -> discord.Embed:
