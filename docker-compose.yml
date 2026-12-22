@@ -1,37 +1,64 @@
-# Runs the photo-ai runner (webhook receiver + GPU pipeline) on the workstation.
-# Prerequisites: NVIDIA Container Toolkit installed, Docker CDI configured.
+# Runs the photo-ai pipeline (runner + Ollama VLM) on the workstation.
+# Prerequisites: NVIDIA Container Toolkit with CDI configured (Docker 25+).
+#
+# First-time model setup:
+#   docker compose up -d ollama
+#   docker compose exec ollama ollama pull qwen2.5vl:7b
 #
 # Usage:
 #   docker compose up -d
-#   docker compose exec runner photo-ai scan-new   # manual trigger
+#   docker compose exec runner photo-ai scan-new
 
 services:
+  ollama:
+    image: ollama/ollama:latest
+    restart: unless-stopped
+    devices:
+      - "nvidia.com/gpu=all"
+    volumes:
+      - ollama_models:/root/.ollama
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 15s
+
   runner:
     image: ghcr.io/thegostsniperfr/photo-ai/pipeline:latest
+    build:
+      context: ./pipeline
+      dockerfile: Dockerfile
+    depends_on:
+      ollama:
+        condition: service_healthy
     devices:
-      - "nvidia.com/gpu=all"    # CDI device — requires Docker 25+ with CDI enabled
-    network_mode: host          # allows reaching Ollama on localhost:11434
+      - "nvidia.com/gpu=all"
+    ports:
+      - "8765:8765"
     restart: unless-stopped
     command: ["serve"]
     environment:
-      NVIDIA_VISIBLE_DEVICES: all
-      PHOTO_AI_PHOTOS_PATHS: "/photos,/phone-photos,/phone-videos"
+      PYTORCH_CUDA_ALLOC_CONF: expandable_segments:True
+      TOKENIZERS_PARALLELISM: "false"
+      PHOTO_AI_PHOTOS_PATHS: '["/photos","/phone-photos","/phone-videos"]'
       PHOTO_AI_RUNNER_HOST: "0.0.0.0"
       PHOTO_AI_RUNNER_PORT: "8765"
-      # Filled from .env file — see .env.example
       PHOTO_AI_DATABASE_URL: "${PHOTO_AI_DATABASE_URL}"
       PHOTO_AI_QDRANT_URL: "${PHOTO_AI_QDRANT_URL}"
       PHOTO_AI_RUNNER_AUTH_TOKEN: "${PHOTO_AI_RUNNER_AUTH_TOKEN}"
-      PHOTO_AI_OLLAMA_URL: "http://localhost:11434"
-      PHOTO_AI_QUALITY_TIER: "${PHOTO_AI_QUALITY_TIER:-fast}"
+      PHOTO_AI_OLLAMA_URL: "http://ollama:11434"
+      PHOTO_AI_QUALITY_TIER: "${PHOTO_AI_QUALITY_TIER:-full}"
+      PHOTO_AI_IMMICH_URL: "${PHOTO_AI_IMMICH_URL}"
+      PHOTO_AI_IMMICH_API_KEY: "${PHOTO_AI_IMMICH_API_KEY}"
     volumes:
-      - /media/raid5_proxmox/nextcloud/photos:/photos:ro
-      - /media/raid5_proxmox/nextcloud/Tél/Caméra:/phone-photos:ro
-      - /media/raid5_proxmox/nextcloud/Tél/Caméra 2:/phone-videos:ro
-      # InsightFace model cache (avoid re-download on restart)
+      - /media/raid5_proxmox/data/photos:/photos:rw
+      - /media/raid5_proxmox/data/phone/photos:/phone-photos:rw
+      - /media/raid5_proxmox/data/phone/videos:/phone-videos:rw
       - photo_ai_model_cache:/root/.insightface
       - photo_ai_hf_cache:/root/.cache/huggingface
 
 volumes:
   photo_ai_model_cache:
   photo_ai_hf_cache:
+  ollama_models:

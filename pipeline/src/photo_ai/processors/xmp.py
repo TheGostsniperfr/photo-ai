@@ -32,9 +32,8 @@ class XmpWriter:
             return
 
         with exiftool.ExifToolHelper() as et:
-            et.execute(
-                *params,
-                "-overwrite_original",
-                f"-o={xmp_path}",
-                str(photo_path),
-            )
+            if xmp_path.exists():
+                # Update existing sidecar in-place (preserves tags already written by previous passes)
+                et.execute(*params, "-overwrite_original", str(xmp_path))
+            else:
+                et.execute(*params, "-o", str(xmp_path), str(photo_path))

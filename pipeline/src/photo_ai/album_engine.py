@@ -1,6 +1,6 @@
 """Auto-album creation: temporal event clustering + semantic theme detection."""
 
-import json
+import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
@@ -52,6 +52,17 @@ THEMES: dict[str, list[str]] = {
     ],
 }
 
+# Whole words only: a substring test finds "cat" in "location" and "ice" in "nice".
+_THEME_PATTERNS = {
+    theme: re.compile(r"\b(?:" + "|".join(map(re.escape, keywords)) + r")(?:s|es)?\b")
+    for theme, keywords in THEMES.items()
+}
+
+
+def match_themes(text: str) -> list[str]:
+    lowered = text.lower()
+    return [theme for theme, pattern in _THEME_PATTERNS.items() if pattern.search(lowered)]
+
 
 @dataclass
 class PhotoMeta:
@@ -89,12 +100,31 @@ class AlbumEngine:
         valid = [p for p in photos if p.asset_id]
         console.print(f"[green]{len(valid)} photos matched in Immich[/green]")
 
-        # Push Florence-2 descriptions to Immich
+        # Push descriptions to Immich via API (XMP sidecar is the durable source;
+        # this gives immediate visibility before Immich re-reads the sidecar)
         pushed = sum(1 for p in valid if p.caption)
-        for photo in valid:
-            if photo.caption:
-                await self._immich.set_description(photo.asset_id, photo.caption)
+        with_caption = [p for p in valid if p.caption]
+        for photo in with_caption:
+            await self._immich.set_description(photo.asset_id, photo.caption)
         console.print(f"[green]Pushed {pushed} descriptions[/green]")
+
+        # Trigger metadata re-extraction so Immich reads from XMP sidecars immediately.
+        # Requires the API key to have job.create permission; skipped otherwise (descriptions
+        # will still appear on the next automatic library scan).
+        if with_caption:
+            asset_ids = [p.asset_id for p in with_caption]
+            refreshed = 0
+            for i in range(0, len(asset_ids), 100):
+                chunk = asset_ids[i:i + 100]
+                try:
+                    await self._immich.run_asset_jobs(chunk, "refresh-metadata")
+                    refreshed += len(chunk)
+                except Exception:
+                    break
+            if refreshed:
+                console.print(f"[green]Queued refresh-metadata for {refreshed} assets[/green]")
+            else:
+                console.print("[yellow]refresh-metadata skipped (API key needs job.create permission)[/yellow]")
 
         event_count = await self._create_event_albums(valid)
         theme_count = await self._create_theme_albums(valid)
@@ -140,10 +170,8 @@ class AlbumEngine:
         for photo in photos:
             if not photo.asset_id:
                 continue
-            text = (photo.caption + " " + " ".join(photo.tags)).lower()
-            for theme, keywords in THEMES.items():
-                if any(kw in text for kw in keywords):
-                    buckets[theme].append(photo.asset_id)
+            for theme in match_themes(photo.caption + " " + " ".join(photo.tags)):
+                buckets[theme].append(photo.asset_id)
 
         created = 0
         for theme, ids in buckets.items():
