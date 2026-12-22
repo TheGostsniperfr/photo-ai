@@ -12,11 +12,12 @@ from pydantic import BaseModel
 from photo_ai.config import Settings
 from photo_ai.db import Database
 from photo_ai.vector_store import VectorStore
-from photo_ai.scanner import PhotoScanner
+from photo_ai.scanner import PhotoScanner, FastScanner, OllamaScanner
+from photo_ai.processors.clip import ClipProcessor
 
 
 class RunRequest(BaseModel):
-    mode: Literal["scan-new", "scan-all"] = "scan-new"
+    mode: Literal["scan-new", "scan-all", "scan"] = "scan-new"
     report_url: str | None = None
 
 
@@ -36,6 +37,7 @@ _lock = asyncio.Lock()
 def create_app(settings: Settings) -> FastAPI:
     app = FastAPI(title="photo-ai runner", docs_url=None)
     bearer = HTTPBearer()
+    clip = ClipProcessor()
 
     def _verify_token(credentials: HTTPAuthorizationCredentials = Depends(bearer)):
         if credentials.credentials != settings.runner_auth_token:
@@ -65,6 +67,15 @@ def create_app(settings: Settings) -> FastAPI:
     async def list_jobs() -> list[JobStatus]:
         return list(_jobs.values())
 
+    @app.get("/api/search", dependencies=[Depends(_verify_token)])
+    async def search_photos(q: str, limit: int = 5) -> list[dict]:
+        embedding = await asyncio.to_thread(clip.embed_text, q)
+        vs = VectorStore(settings.qdrant_url, settings.qdrant_collection)
+        await vs.init()
+        results = await vs.search(embedding, limit=limit)
+        await vs.close()
+        return results
+
     @app.get("/healthz")
     async def health() -> dict:
         return {"status": "ok"}
@@ -79,11 +90,16 @@ async def _execute(job_id: str, req: RunRequest, settings: Settings) -> None:
         await db.init()
         await vs.init()
 
-        scanner = PhotoScanner(settings, db, vs)
-        result = await scanner.run(
-            full=(req.mode == "scan-all"),
-            report_url=req.report_url,
-        )
+        if req.mode == "scan":
+            fast_result = await FastScanner(settings, db, vs).run()
+            ollama_result = await OllamaScanner(settings, db, vs).run()
+            result = {"pass1": fast_result, "pass2": ollama_result}
+        else:
+            scanner = PhotoScanner(settings, db, vs)
+            result = await scanner.run(
+                full=(req.mode == "scan-all"),
+                report_url=req.report_url,
+            )
 
         await db.close()
         await vs.close()

@@ -26,7 +26,17 @@ class ImmichClient:
         return items[0]["id"] if items else None
 
     async def set_description(self, asset_id: str, description: str) -> None:
-        await self._http.put(f"/api/assets/{asset_id}", json={"description": description})
+        await self._http.put(
+            f"/api/assets/{asset_id}",
+            json={"description": description},
+        )
+
+    async def run_asset_jobs(self, asset_ids: list[str], job_name: str) -> None:
+        resp = await self._http.post(
+            "/api/assets/jobs",
+            json={"assetIds": asset_ids, "name": job_name},
+        )
+        resp.raise_for_status()
 
     async def get_albums(self) -> list[dict]:
         resp = await self._http.get("/api/albums")

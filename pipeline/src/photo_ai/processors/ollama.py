@@ -27,9 +27,9 @@ class OllamaProcessor:
                 "prompt": self.PROMPT,
                 "images": [b64],
                 "stream": False,
-                "options": {"temperature": 0.2},
+                "options": {"temperature": 0.2, "num_ctx": 8192},
             },
-            timeout=120.0,
+            timeout=300.0,
         )
         resp.raise_for_status()
         return resp.json().get("response", "").strip()
