@@ -20,7 +20,7 @@ class Settings(BaseSettings):
     quality_tier: str = "fast"
 
     # Florence-2 model variant
-    florence_model: str = "microsoft/Florence-2-large"
+    florence_model: str = "microsoft/Florence-2-base"
 
     # Ollama model for rich captions (quality_tier=full)
     ollama_model: str = "qwen2.5vl:7b"

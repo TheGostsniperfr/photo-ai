@@ -25,7 +25,10 @@ class FaceProcessor:
         img = cv2.imread(str(path))
         if img is None:
             return []
-        faces = self._app.get(img)
+        try:
+            faces = self._app.get(img)
+        except Exception:
+            return []
         return [
             DetectedFace(
                 bbox=face.bbox.tolist(),
