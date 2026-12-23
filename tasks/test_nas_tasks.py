@@ -15,21 +15,30 @@ def test_damage_is_reported_for_an_empty_file(tmp_path: Path) -> None:
     assert damage(image) == "empty"
 
 
+SCAN = b"\xff\xd8\xff\xe0\x00\x04ab\xff\xda"
+END = b"\xff\xd9"
+
+
 @pytest.mark.parametrize(
-    ("content", "expected"),
+    ("name", "content", "expected"),
     [
-        (bytes(100_000), "starts with zeros"),
-        (b"\xff\xd8" + b"x" * 40_000 + bytes(60_000), "zeros at 50%"),
-        (b"PNG" + b"x" * 50_000, "not a JPEG"),
-        (b"\xff\xd8" + b"x" * 100_000, None),
-        (b"\xff\xd8small", None),
+        ("a.JPG", bytes(100_000), "starts with zeros"),
+        ("a.jpg", b"PNG" + b"x" * 50_000, "not a JPEG"),
+        ("a.jpg", SCAN + b"x" * 200_000 + END, None),
+        ("padded-by-the-phone.jpg", SCAN + b"x" * 200_000 + END + bytes(200_000), None),
+        ("dark-screenshot.jpg", SCAN + b"x" * 90_000 + bytes(30_000) + b"x" * 90_000 + END, None),
+        ("half-copied.jpg", SCAN + b"x" * 100_000 + bytes(100_000), "holes filled with zeros"),
+        ("hole.jpg", SCAN + b"x" * 90_000 + bytes(100_000) + b"x" * 90_000 + END, "holes filled with zeros"),
+        ("half-copied.rw2", b"II" + b"x" * 100_000 + bytes(100_000), "holes filled with zeros"),
+        ("padded-frames.MOV", b"ftyp" + b"x" * 100_000 + bytes(100_000), None),
+        ("half-copied.mkv", b"\x1aE" + b"x" * 100_000 + bytes(100_000), "holes filled with zeros"),
     ],
 )
-def test_damage_depends_on_the_content(tmp_path: Path, content: bytes, expected: str | None) -> None:
-    image = tmp_path / "a.JPG"
-    image.write_bytes(content)
+def test_damage_depends_on_the_content(tmp_path: Path, name: str, content: bytes, expected: str | None) -> None:
+    media = tmp_path / name
+    media.write_bytes(content)
 
-    assert damage(image) == expected
+    assert damage(media) == expected
 
 
 def test_media_files_never_enter_the_secrets_or_trash_folders(tmp_path: Path) -> None:
