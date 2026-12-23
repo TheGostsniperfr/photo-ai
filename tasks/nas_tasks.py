@@ -23,6 +23,10 @@ MODEL = "qwen3-vl:8b-instruct"
 CONTAINER = "photo-ai-tasks-ollama"
 URL = "http://127.0.0.1:11435"
 SAMPLE = 4096
+# Uniform areas of a healthy JPEG also give zeros, but in shorter runs.
+JPEG_HOLE = 65536
+# Cameras pad MOV and MP4 frames with zeros, so holes there mean nothing.
+PADDED_VIDEO = {".mov", ".mp4", ".m4v"}
 
 PROMPT = """Décris cette image. Réponds en JSON.
 description : une phrase factuelle en français, 25 mots maximum, qui dit ce qu'on voit : sujet, action, lieu. N'écris ni « photo de » ni la date, et n'identifie personne.
@@ -163,21 +167,38 @@ def describe(folders: list[Path], skip: re.Pattern[str], limit: int | None, dry_
     return 1 if failed else 0
 
 
+def jpeg_has_hole(content: bytes) -> bool:
+    """Ignore what follows the end-of-image marker: phones and cameras pad the file with zeros."""
+    position = 2
+    while content[position : position + 1] == b"\xff" and content[position + 1] != 0xDA:
+        position += 2 + int.from_bytes(content[position + 2 : position + 4], "big")
+    end = content.find(b"\xff\xd9", position)
+    return end < 0 or content.find(bytes(JPEG_HOLE), position, end) >= 0
+
+
 def damage(path: Path) -> str | None:
     size = path.stat().st_size
+    extension = path.suffix.lower()
     if size == 0:
         return "empty"
     with open(path, "rb") as file:
         head = file.read(SAMPLE)
         if not any(head):
             return "starts with zeros"
-        if path.suffix.lower() in {".jpg", ".jpeg"} and not head.startswith(b"\xff\xd8"):
+        if extension in {".jpg", ".jpeg"} and not head.startswith(b"\xff\xd8"):
             return "not a JPEG"
+        if extension in PADDED_VIDEO:
+            return None
+        holes = 0
         for tenth in range(1, 10):
             file.seek(size * tenth // 10)
             block = file.read(SAMPLE)
-            if len(block) == SAMPLE and not any(block):
-                return f"zeros at {tenth}0%"
+            holes += len(block) == SAMPLE and not any(block)
+    if holes and extension in {".jpg", ".jpeg"} and not jpeg_has_hole(path.read_bytes()):
+        return None
+    # A single empty sample is common in raw and TIFF files.
+    if holes > 1 or (holes and extension in {".jpg", ".jpeg"}):
+        return "holes filled with zeros"
     return None
 
 
